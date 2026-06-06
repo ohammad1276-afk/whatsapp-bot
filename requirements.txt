@@ -1,0 +1,150 @@
+# ==========================================
+# بوت واتساب للمطعم - مع بصمة الجهاز
+# يعمل مع Twilio WhatsApp API
+# ==========================================
+
+from flask import Flask, request
+from twilio.twiml.messaging_response import MessagingResponse
+import hashlib
+import json
+import os
+from datetime import datetime
+
+app = Flask(__name__)
+
+# ==============================
+# ✅ بيانات مطعمك - عدّلها هنا
+# ==============================
+RESTAURANT = {
+    "name": "مطعم البيت",
+    "address": "بغداد - الكرادة - شارع السعدون",
+    "phone": "+9647700000000",
+    "open_time": "12:00 ظهراً",
+    "close_time": "12:00 منتصف الليل",
+    "delivery": True,
+    "delivery_fee": "3,000 IQD",
+}
+
+# ==============================
+# 🍽️ قائمة الطعام - عدّلها هنا
+# ==============================
+MENU = [
+    {"id": "1", "name": "دجاج مشوي",       "price": 12000, "emoji": "🍗"},
+    {"id": "2", "name": "نص لحم",           "price": 15000, "emoji": "🥩"},
+    {"id": "3", "name": "شيش كباب",         "price": 10000, "emoji": "🍢"},
+    {"id": "4", "name": "مشاوي مشكلة",     "price": 25000, "emoji": "🍖"},
+    {"id": "5", "name": "دجاج بالليمون",   "price": 13000, "emoji": "🍋🍗"},
+    {"id": "6", "name": "تكة لحم",          "price": 18000, "emoji": "🥩"},
+    {"id": "7", "name": "سمك مشوي",        "price": 20000, "emoji": "🐟"},
+    {"id": "8", "name": "فروج بالفرن",     "price": 14000, "emoji": "🍗"},
+]
+
+# قاعدة بيانات الزبائن والطلبات
+USERS_FILE = "users.json"
+ORDERS_FILE = "orders.json"
+
+def load_json(file):
+    if os.path.exists(file):
+        with open(file, "r", encoding="utf-8") as f: 
+            return json.load(f)
+    return {}
+
+def save_json(file, data):
+    with open(file, "w", encoding="utf-8") as f: 
+        json.dump(data, f, ensure_ascii=False, indent=4)
+
+def make_fingerprint(phone):
+    return hashlib.sha256(phone.encode()).hexdigest()[:8]
+
+def get_menu_text():
+    lines = ["🍽️ قائمتنا:\n"]
+    for item in MENU:
+        lines.append(f"{item['emoji']} {item['name']} - {item['price']:,} IQD")
+    lines.append("\n💬 للطلب اكتب مثال:\nدجاج مشوي * 2 + شيش كباب * 1")
+    return "\n".join(lines)
+
+def parse_order(text):
+    order_items = []
+    total = 0
+    for item in MENU:
+        if item["name"] in text or item["name"].split()[0] in text:
+            qty = 1
+            import re
+            match = re.search(rf"{item['name']}[^0-9]*([0-9]+)", text)
+            if match: 
+                qty = int(match.group(1))
+            # هنا تم استبدال الرمز البرمجي للإصلاح
+            order_items.append({"name": item["name"], "qty": qty, "price": item["price"] * qty})
+            total += item["price"] * qty
+    return order_items, total
+
+def bot_reply(msg, phone, user_name):
+    msg = msg.strip()
+    fp = make_fingerprint(phone)
+
+    if any(w in msg for w in ["هلو", "السلام", "مرحبا", "اهلين", "هاي"]):
+        return (f"أهلاً {user_name}! 👋\n"
+                f"هذا بوت {RESTAURANT['name']} 🍖\n\n"
+                "اختر:\n1️⃣ القائمة\n2️⃣ طلب جديد\n"
+                "3️⃣ العنوان\n4️⃣ أوقات الدوام")
+
+    if any(w in msg for w in ["قائمة", "منيو", "1", "الاكل", "وجبات"]):
+        return get_menu_text()
+
+    if any(w in msg for w in ["عنوان", "وين", "3", "موقع"]):
+        return f"📍 {RESTAURANT['address']}\n📞 {RESTAURANT['phone']}"
+
+    if any(w in msg for w in ["دوام", "اوقات", "4", "يفتح", "يسكر"]):
+        return (f"⏰ أوقات الدوام:\n"
+                f"الفتح: {RESTAURANT['open_time']}\n"
+                f"الإغلاق: {RESTAURANT['close_time']}\n"
+                "📅 يومياً بدون إجازة")
+
+    order_items, total = parse_order(msg)
+    if order_items:
+        items_text = "\n".join(f"  • {i['name']} * {i['qty']} = {i['price']:,} IQD" for i in order_items)
+        orders = load_json(ORDERS_FILE)
+        order_id = str(len(orders) + 1)
+        orders[order_id] = {
+            "fp": fp, 
+            "name": user_name, 
+            "items": order_items,
+            "total": total, 
+            "time": datetime.now().isoformat()
+        }
+        save_json(ORDERS_FILE, orders)
+        return (f"✅ تم استلام طلبك {user_name}!\n"
+                f"🔑 رقم الطلب: #{order_id}\n\n"
+                f"📋 تفاصيل الطلب:\n{items_text}\n\n"
+                f"💰 المجموع: {total:,} IQD\n"
+                f"🚚 رسوم التوصيل: {RESTAURANT['delivery_fee']}\n\n"
+                "⏱️ وقت التحضير: 20-30 دقيقة\n"
+                "شكراً لاختيارك مطعم البيت! 🙏")
+
+    return ("مرحباً! للمساعدة اكتب:\n"
+            "📋 *قائمة* - لعرض الوجبات\n"
+            "📍 *عنوان* - للموقع\n"
+            "⏰ *دوام* - لأوقات العمل\n"
+            "أو اكتب طلبك مباشرة مثل:\n"
+            "دجاج مشوي * 2 + شيش كباب * 1")
+
+@app.route("/whatsapp", methods=["POST"])
+def whatsapp_webhook():
+    incoming = request.form.get("Body", "")
+    phone    = request.form.get("From", "").replace("whatsapp:", "")
+    fp       = make_fingerprint(phone)
+
+    users = load_json(USERS_FILE)
+    if fp not in users:
+        users[fp] = {"phone": phone, "name": "زائر", "orders": 0}
+        save_json(USERS_FILE, users)
+    
+    user_name = users[fp]["name"]
+    reply_text = bot_reply(incoming, phone, user_name)
+
+    resp = MessagingResponse()
+    resp.message(reply_text)
+    return str(resp)
+
+if __name__ == "__main__":
+    app.run(debug=True, port=5000)
